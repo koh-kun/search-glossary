@@ -117,6 +117,7 @@ CCASIA,FAO/WHOアジア地域調整部会（CCASIA）,
 CCC,商品金融公社（CCC）,
 CCCF,コーデックス食品汚染物質部会（CCCF）,
 CCCPL,コーデックス穀物・豆類部会（CCCPL）,
+CCEURO,FAO/WHO欧州地域調整部会（CCEURO）,
 CCFA,コーデックス食品添加物部会（CCFA）,
 CCFFP,コーデックス魚類・水産製品部会（CCFFP）,
 CCFFV,コーデックス生鮮果実・野菜部会（CCFFV）,
@@ -234,6 +235,7 @@ Danone,ダノン,
 Data Universal Numbering System (DUNS) number,DUNSナンバー,
 David Acheson,デイビッド・アチソン,※訳語未確認／David Acheson
 Dean Foods,ディーン・フーズ,※訳語未確認
+DEFRA,英国環境・食糧・農村地域省（DEFRA）,
 Defra,英国環境・食糧・農村地域省（DEFRA）,
 DeLauro,デローロ議員,
 Department for Environment Food and Rural Affairs,英国環境・食糧・農村地域省,初出時に略称（DEFRA）を併記
@@ -312,6 +314,7 @@ FALCPA,食物アレルゲン表示・消費者保護法（FALCPA）,米国の法
 FAO,国連食糧農業機関（FAO）,
 FAO/WHO Coordinating Committee for Africa,FAO/WHOアフリカ地域調整部会,初出時に略称（CCAFRICA）を併記
 FAO/WHO Coordinating Committee for Asia,FAO/WHOアジア地域調整部会,初出時に略称（CCASIA）を併記
+FAO/WHO Coordinating Committee for Europe,FAO/WHO欧州地域調整部会,初出時に略称（CCEURO）を併記
 FAO/WHO Coordinating Committee for Latin America and the Caribbean,FAO/WHOラテンアメリカ・カリブ海地域調整部会,初出時に略称（CCLAC）を併記
 FAO/WHO Coordinating Committee for Near East,FAO/WHO近東地域調整部会,初出時に略称（CCNE）を併記
 FAO/WHO Coordinating Committee for North America and the South West Pacific,FAO/WHO北米・南西太平洋地域調整部会,初出時に略称（CCNASWP）を併記
@@ -332,7 +335,8 @@ Federal Trade Commission,連邦取引委員会,初出時に略称（FTC）を併
 first-mover advantage,先行者利益,
 Flexible Vinyl Alliance,軟質ビニル連盟（FVA）,※訳語未確認
 FMCG,低価格日用消費財,※訳語未確認／Fast Moving Consumer Goods
-FMI,食品マーケティング協会（FMI）,※訳語未確認
+FMI,食品マーケティング協会（FMI）,Food Marketing Institute、2020年1月までの旧名称
+FMI,食品産業協会（FMI）,FMI – The Food Industry Association、2020年1月以降の名称
 FNS,食料栄養局（FNS）,Food and Nutrition Service
 FOMC,連邦公開市場委員会（FOMC）,
 Food Additive Petition,食品添加物申請,
@@ -352,7 +356,7 @@ food contact material,食品接触材料,
 Food Contact Notification,食品接触通知,
 food defense,食品防御,
 food fraud,食品偽装,
-Food Marketing Institute,食品マーケティング協会（FMI）,※訳語未確認
+Food Marketing Institute,食品マーケティング協会,2020年1月までの旧名称
 food safety advocacy group,食品安全擁護派,※訳語未確認
 Food safety advocates,食品安全推進派,※訳語未確認
 Center for Food Safety and Applied Nutrition,米国食品安全・応用栄養センター,初出時に略称（CFSAN）を併記
@@ -781,6 +785,7 @@ Thai Union,タイ・ユニオン,※訳語未確認
 THC,テトラヒドロカンナビノール（THC）,
 The Acheson Group,ザ・アチソン・グループ,※訳語未確認／食品安全コンサルティング会社
 the Consumer Goods Forum,コンシューマーグッズフォーラム,
+The Food Industry Association,食品産業協会,FMI – The Food Industry Association、初出時は「食品産業協会（FMI）」と記載
 The Standing Committee of the 13th National People’s Congress,中国第13期全国人民代表大会（全人代）常務委員会,※訳語未確認／食用目的の野生動物取引を禁止
 The US Court of Appeals for the Second Circuit,連邦第二巡回区控訴裁判所,※訳語未確認
 Tillamook County Creamery Association,ティラムック郡乳製品製造所協会,※訳語未確認／オレゴン州の酪農協同組合。虚偽広告訴訟を起こされる
