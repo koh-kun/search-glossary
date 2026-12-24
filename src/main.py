@@ -5,597 +5,459 @@ Search Glossary App
 A cross-platform desktop application that identifies specialized terminology in pasted text,
 displays translations from a glossary, and allows users to copy translations to the clipboard.
 """
-from core.updater import UpdateManager
+
+import logging
 import sys
-import os
-from PySide6.QtCore import QTimer
 from pathlib import Path
 
-# Use PySide6 for Qt functionality
+from PySide6.QtCore import QThread, QTimer, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QFont, QPalette
 from PySide6.QtWidgets import (
-    QApplication, QMainWindow, QVBoxLayout, QHBoxLayout, 
-    QWidget, QTextEdit, QPushButton, QLabel, QComboBox,
-    QTableWidget, QTableWidgetItem, QHeaderView, QMessageBox,
-    QFileDialog, QCheckBox
+    QApplication, QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QHeaderView,
+    QLabel, QMainWindow, QMessageBox, QPushButton, QTableWidget,
+    QTableWidgetItem, QVBoxLayout, QWidget,
 )
-from PySide6.QtGui import QFont, QClipboard, QColor, QDesktopServices
-from PySide6.QtCore import Qt, QSize, QUrl
 
-# Import our custom text edit component
-try:
-    # Try relative import first (when run as a package)
-    from core.text_edit import FormattedTextEdit
-except ImportError:
-    try:
-        # Try absolute import (when run as project)
-        from src.core.text_edit import FormattedTextEdit
-    except ImportError:
-        # Adjust path for direct script execution
-        import sys
-        import os
-        sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-        from core.text_edit import FormattedTextEdit
+from core.glossary import GlossaryManager, user_data_dir
+from core.text_edit import FormattedTextEdit
+from core.updater import UpdateManager
+from version import APP_VERSION   # set in src/version.py, nowhere else
 
-# Import our glossary manager
-try:
-    # Try relative import first (when run as a package)
-    from core.glossary import GlossaryManager
-except ImportError:
-    try:
-        # Try absolute import (when run from project root)
-        from src.core.glossary import GlossaryManager
-    except ImportError:
-        # Adjust path for direct script execution
-        import sys
-        import os
-        sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-        from core.glossary import GlossaryManager
+logger = logging.getLogger(__name__)
 
-from PySide6.QtGui import QPalette
-from PySide6.QtCore import Qt
+# (label in the dropdown, language code, glossary file)
+LANGUAGES = [
+    ("English", "en", "Ja_En_Glossary.csv"),
+    ("한국어", "ko", "Ja_Ko_Glossary.csv"),
+    ("中文", "zh", "Ja_Zh_Glossary.csv"),
+]
+
+# The English CSV has English column names. These are shown instead.
+# The Korean and Chinese CSVs already have Japanese ones.
+COLUMN_LABELS = {"term": "用語", "translation": "翻訳", "notes": "注釈"}
+
+LIGHT_STYLESHEET = """
+QMainWindow, QWidget {
+    background-color: #f5f5f5;
+    color: #333333;
+}
+QTextEdit, QTableWidget {
+    background-color: white;
+    border: 1px solid #cccccc;
+}
+QTableWidget::item:alternate {
+    background-color: #f0f7ff;
+}
+QPushButton {
+    background-color: #e0e0e0;
+    border: 1px solid #bbbbbb;
+    padding: 5px 10px;
+    border-radius: 3px;
+}
+QPushButton:hover {
+    background-color: #d0d0d0;
+}
+QHeaderView::section {
+    background-color: #e0e0e0;
+    padding: 4px;
+    border: 1px solid #cccccc;
+}
+"""
+
+DARK_STYLESHEET = """
+QMainWindow, QWidget {
+    background-color: #2e2e2e;
+    color: #e0e0e0;
+}
+QTextEdit, QTableWidget {
+    background-color: #3a3a3a;
+    color: #e0e0e0;
+    border: 1px solid #555555;
+}
+QTableWidget::item:alternate {
+    background-color: #404040;
+}
+QTableWidget::item {
+    color: #e0e0e0;
+}
+QPushButton {
+    background-color: #505050;
+    color: #e0e0e0;
+    border: 1px solid #666666;
+    padding: 5px 10px;
+    border-radius: 3px;
+}
+QPushButton:hover {
+    background-color: #606060;
+}
+QHeaderView::section {
+    background-color: #404040;
+    color: #e0e0e0;
+    padding: 4px;
+    border: 1px solid #555555;
+}
+QLabel, QComboBox {
+    color: #e0e0e0;
+}
+QComboBox {
+    background-color: #3a3a3a;
+    border: 1px solid #555555;
+}
+QComboBox QAbstractItemView {
+    background-color: #3a3a3a;
+    color: #e0e0e0;
+}
+QStatusBar {
+    color: #e0e0e0;
+}
+"""
+
 
 def is_dark_theme(app):
     """Detect if the system is using a dark theme."""
     return app.palette().color(QPalette.Window).lightness() < 128
 
-# Application version — set in src/version.py, nowhere else.
-from version import APP_VERSION
 
-def get_light_stylesheet():
-    """Return stylesheet for light theme."""
-    return """
-    QMainWindow, QWidget {
-        background-color: #f5f5f5;
-        color: #333333;
-    }
-    QTextEdit, QTableWidget {
-        background-color: white;
-        border: 1px solid #cccccc;
-    }
-    QTableWidget::item:alternate {
-        background-color: #f0f7ff;
-    }
-    QPushButton {
-        background-color: #e0e0e0;
-        border: 1px solid #bbbbbb;
-        padding: 5px 10px;
-        border-radius: 3px;
-    }
-    QPushButton:hover {
-        background-color: #d0d0d0;
-    }
-    QHeaderView::section {
-        background-color: #e0e0e0;
-        padding: 4px;
-        border: 1px solid #cccccc;
-    }
+def bundled_glossaries_dir():
+    """Locate the glossaries that ship with the app."""
+    if getattr(sys, "frozen", False):
+        # Running from a PyInstaller build: data files are in a folder
+        # that PyInstaller records in sys._MEIPASS.
+        return Path(sys._MEIPASS) / "glossaries"
+    # Running from source: src/main.py -> repo root -> glossaries/
+    return Path(__file__).resolve().parent.parent / "glossaries"
+
+
+class BackgroundTask(QThread):
+    """
+    Runs one slow function without freezing the window.
+
+    A window can only do one thing at a time. If it waits for the network, it
+    can't redraw or react to clicks, and Windows calls it "not responding". So
+    the waiting happens on a second thread, which emits the "done" signal with
+    the function's result when it finishes. Qt delivers that signal back on
+    the main thread, the only place where it's safe to touch the UI.
     """
 
-def get_dark_stylesheet():
-    """Return stylesheet for dark theme."""
-    return """
-    QMainWindow, QWidget {
-        background-color: #2e2e2e;
-        color: #e0e0e0;
-    }
-    QTextEdit, QTableWidget {
-        background-color: #3a3a3a;
-        color: #e0e0e0;
-        border: 1px solid #555555;
-    }
-    QTableWidget::item:alternate {
-        background-color: #404040;
-    }
-    QTableWidget::item {
-        color: #e0e0e0;
-    }
-    QPushButton {
-        background-color: #505050;
-        color: #e0e0e0;
-        border: 1px solid #666666;
-        padding: 5px 10px;
-        border-radius: 3px;
-    }
-    QPushButton:hover {
-        background-color: #606060;
-    }
-    QHeaderView::section {
-        background-color: #404040;
-        color: #e0e0e0;
-        padding: 4px;
-        border: 1px solid #555555;
-    }
-    QLabel, QComboBox {
-        color: #e0e0e0;
-    }
-    QComboBox {
-        background-color: #3a3a3a;
-        border: 1px solid #555555;
-    }
-    QComboBox QAbstractItemView {
-        background-color: #3a3a3a;
-        color: #e0e0e0;
-    }
-    QStatusBar {
-        color: #e0e0e0;
-    }
-    """
+    done = Signal(object)
+
+    def __init__(self, work, parent):
+        super().__init__(parent)
+        self.work = work
+
+    def run(self):
+        """Called by Qt on the second thread after start()."""
+        try:
+            result = self.work()
+        except Exception:
+            logger.exception("Background task failed")
+            result = None
+        self.done.emit(result)
+
 
 class MainWindow(QMainWindow):
     """Main application window."""
-    
+
     def __init__(self):
         super().__init__()
-    
-        # Set window properties
         self.setWindowTitle(f"SearchGlossary v{APP_VERSION}")
         self.setMinimumSize(800, 600)
-        
-        # Detect if we're using a dark theme
-        self.is_dark = is_dark_theme(QApplication.instance())
-        
-        # Apply appropriate stylesheet
-        if self.is_dark:
-            self.setStyleSheet(get_dark_stylesheet())
-        else:
-            self.setStyleSheet(get_light_stylesheet())
-        
-        # Initialize UI components
-        self.init_ui()
 
-        # Set initial dark mode state for the text editor
-        self.input_text.set_dark_mode(self.is_dark)
-        
-        # Initialize glossary manager
         self.glossary_manager = GlossaryManager()
-        self.matches = []   # Will hold matched terms
-
-        # Load all language glossaries
-        self.load_all_glossaries()
-
-        # Initialize update manager
         self.update_manager = UpdateManager(APP_VERSION)
 
-        # Delay update check to not interfere with startup UI
-        QTimer.singleShot(2000, self.check_for_updates_on_startup)  # Check after 2 seconds
+        is_dark = is_dark_theme(QApplication.instance())
+        self.init_ui(is_dark)
+        self.apply_theme(is_dark)
+        self.load_all_glossaries()
 
-    def init_ui(self):
-        """Initialize the user interface components."""
-        # Create central widget and main layout
+        # Wait 2 seconds so the window is up before any update prompt appears.
+        QTimer.singleShot(2000, self.check_for_updates)
+
+    # ------------------------------------------------------------------
+    # Building the window
+    # ------------------------------------------------------------------
+
+    def init_ui(self, is_dark):
+        """Create the widgets and lay them out from top to bottom."""
+        # Input text area
+        self.input_text = FormattedTextEdit()
+        self.input_text.setPlaceholderText("ここに原文テキストを貼り付けてください...")
+
+        # Language dropdown and search button, side by side
+        self.language_combo = QComboBox()
+        for label, code, _ in LANGUAGES:
+            self.language_combo.addItem(label, code)
+        self.language_combo.setMinimumContentsLength(10)
+        self.language_combo.setSizeAdjustPolicy(QComboBox.AdjustToContents)
+        self.language_combo.currentIndexChanged.connect(self.change_language)
+
+        find_terms_btn = QPushButton("用語を検索")
+        find_terms_btn.clicked.connect(self.find_terms)
+
+        search_row = QHBoxLayout()
+        search_row.addWidget(QLabel("言語:"))
+        search_row.addWidget(self.language_combo)
+        search_row.addStretch()
+        search_row.addWidget(find_terms_btn)
+
+        # Results table
+        self.results_table = QTableWidget()
+        self.results_table.setSelectionBehavior(QTableWidget.SelectRows)
+        self.results_table.setEditTriggers(QTableWidget.NoEditTriggers)   # read-only
+        self.results_table.setAlternatingRowColors(True)
+        self.results_table.itemDoubleClicked.connect(self.copy_cell)
+        self.show_results([])
+
+        # Theme switch, bottom right
+        theme_switch = QCheckBox("ナイトモード")
+        theme_switch.setChecked(is_dark)
+        theme_switch.toggled.connect(self.apply_theme)
+
+        theme_row = QHBoxLayout()
+        theme_row.addStretch()
+        theme_row.addWidget(theme_switch)
+
         central_widget = QWidget()
         self.setCentralWidget(central_widget)
         main_layout = QVBoxLayout(central_widget)
-        
-        # Input text area
-        input_label = QLabel("入力テキスト:")
-        self.input_text = FormattedTextEdit()
-        self.input_text.setPlaceholderText("ここに原文テキストを貼り付けてください...")
-        
-        # Language selection area
-        glossary_layout = QHBoxLayout()
-        glossary_label = QLabel("言語:")
-        self.language_combo = QComboBox()
-        self.language_combo.addItem("English", "en")  # English in English
-        self.language_combo.addItem("한국어", "ko")     # Korean in Korean
-        self.language_combo.addItem("中文", "zh")      # Chinese in Chinese
-        self.language_combo.setMinimumContentsLength(10)  # Set minimum width to fit content
-        self.language_combo.setSizeAdjustPolicy(QComboBox.AdjustToContents)  # Adjust size to content
-        self.language_combo.currentIndexChanged.connect(self.change_language)
-        
-        find_terms_btn = QPushButton("用語を検索")
-        find_terms_btn.clicked.connect(self.find_terms)
-        
-        glossary_layout.addWidget(glossary_label)
-        glossary_layout.addWidget(self.language_combo)
-        glossary_layout.addStretch()
-        glossary_layout.addWidget(find_terms_btn)
-        
-        # Results table
-        results_label = QLabel("検索結果:")
-        self.results_table = QTableWidget(0, 3)  # 0 rows, 3 columns
-        self.results_table.setHorizontalHeaderLabels(["用語", "翻訳", "注釈"])
-        self.results_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
-        self.results_table.setSelectionBehavior(QTableWidget.SelectRows)
-        self.results_table.setAlternatingRowColors(True)
-        self.results_table.doubleClicked.connect(self.copy_translation)
-        
-        # Status bar
-        self.statusBar().showMessage("準備完了")
-        
-        # Add widgets to main layout
-        main_layout.addWidget(input_label)
+        main_layout.addWidget(QLabel("入力テキスト:"))
         main_layout.addWidget(self.input_text)
-        main_layout.addLayout(glossary_layout)
-        main_layout.addWidget(results_label)
+        main_layout.addLayout(search_row)
+        main_layout.addWidget(QLabel("検索結果:"))
         main_layout.addWidget(self.results_table)
-        
-        # Set up menu
+        main_layout.addLayout(theme_row)
+
         self.create_menus()
-
-        # Add theme toggle switch in top-right
-        theme_layout = QHBoxLayout()
-        theme_layout.addStretch()
-        self.theme_switch = QCheckBox("ナイトモード")
-        self.theme_switch.setChecked(self.is_dark)
-        self.theme_switch.stateChanged.connect(self.toggle_theme)
-        theme_layout.addWidget(self.theme_switch)
-        
-        # Add to main layout
-        main_layout.addLayout(theme_layout)
-
-    def change_language(self, index):
-        """Change the current glossary language."""
-        language_code = self.language_combo.itemData(index)
-        if self.glossary_manager.set_current_language(language_code):
-            glossary = self.glossary_manager.glossaries[language_code]
-            version = glossary.get("version", "0.0.0")
-            term_count = glossary["info"]["total_terms"]
-            self.statusBar().showMessage(
-                f"{self.language_combo.currentText()}: v{version}（{term_count}語）"
-            )
-        else:
-            self.statusBar().showMessage("言語の変更に失敗しました")
-
-    def load_all_glossaries(self):
-        """Load the newest available copy of each language glossary."""
-        # Where copies of the glossaries might live. The user data dir goes
-        # first so that a downloaded update wins a version tie against the
-        # bundled copy.
-        candidate_dirs = [
-            self._get_user_data_dir() / "glossaries",
-            self._get_bundled_glossaries_dir(),
-        ]
-
-        language_files = {
-            "en": "Ja_En_Glossary.csv",
-            "ko": "Ja_Ko_Glossary.csv",
-            "zh": "Ja_Zh_Glossary.csv",
-        }
-
-        loaded_glossaries = []
-        for lang_code, filename in language_files.items():
-            # choose_glossary_file compares the recorded version of every
-            # copy that exists and hands back the highest.
-            file_path, version = self.glossary_manager.choose_glossary_file(
-                filename, candidate_dirs
-            )
-            if file_path and self.glossary_manager.load_glossary(file_path, lang_code):
-                loaded_glossaries.append(lang_code)
-
-        # Status is reported once, after every language has been tried.
-        if loaded_glossaries:
-            self.statusBar().showMessage("準備完了")
-        else:
-            self.statusBar().showMessage("辞書が見つかりませんでした")
-
-    @staticmethod
-    def _get_bundled_glossaries_dir():
-        """Locate the glossaries that ship with the app."""
-        if getattr(sys, "frozen", False):
-            # Running from a PyInstaller build: data files are unpacked
-            # into a temp dir that PyInstaller records in sys._MEIPASS.
-            return Path(sys._MEIPASS) / "glossaries"
-        # Running from source: src/main.py -> repo root -> glossaries/
-        return Path(__file__).resolve().parent.parent / "glossaries"
-    def _get_user_data_dir(self):
-        """Get platform-specific user data directory."""
-        import platform
-        from pathlib import Path
-        
-        system = platform.system()
-        if system == "Windows":
-            # Use AppData\Local\SearchGlossary
-            app_data = os.environ.get("LOCALAPPDATA", os.path.expanduser("~"))
-            return Path(app_data) / "SearchGlossary"
-        else:
-            # Linux/Mac: Use ~/.local/share/SearchGlossary
-            return Path.home() / ".local" / "share" / "SearchGlossary"
-
-    def toggle_theme(self, state=None):
-        """Switch between light and dark themes."""
-        if state is not None:
-            self.is_dark = bool(state)
-        else:
-            self.is_dark = not self.is_dark
-            
-        if self.is_dark:
-            self.setStyleSheet(get_dark_stylesheet())
-            self.input_text.set_dark_mode(True)  # Update text edit theme
-        else:
-            self.setStyleSheet(get_light_stylesheet())
-            self.input_text.set_dark_mode(False)  # Update text edit theme
 
     def create_menus(self):
         """Create application menus."""
-        # File menu
         file_menu = self.menuBar().addMenu("&File")
-        
-        open_action = file_menu.addAction("&Open Text File...")
-        open_action.triggered.connect(self.open_text_file)
-        
+        file_menu.addAction("&Open Text File...").triggered.connect(self.open_text_file)
         file_menu.addSeparator()
-        
-        exit_action = file_menu.addAction("&Exit")
-        exit_action.triggered.connect(self.close)
-        
-        # Help menu
+        file_menu.addAction("&Exit").triggered.connect(self.close)
+
         help_menu = self.menuBar().addMenu("&Help")
-        
-        about_action = help_menu.addAction("&About")
-        about_action.triggered.connect(self.show_about_dialog)
- 
-    
+        help_menu.addAction("&About").triggered.connect(self.show_about_dialog)
+
+    def apply_theme(self, is_dark):
+        """Switch between the light and dark themes."""
+        self.setStyleSheet(DARK_STYLESHEET if is_dark else LIGHT_STYLESHEET)
+        self.input_text.set_dark_mode(is_dark)
+
+    # ------------------------------------------------------------------
+    # Glossaries and searching
+    # ------------------------------------------------------------------
+
+    def load_all_glossaries(self):
+        """Load the newest available copy of each language glossary."""
+        # The user data dir goes first so that a downloaded update wins a
+        # version tie against the bundled copy.
+        candidate_dirs = [user_data_dir() / "glossaries", bundled_glossaries_dir()]
+
+        loaded_any = False
+        for _, code, filename in LANGUAGES:
+            path, _ = self.glossary_manager.choose_glossary_file(filename, candidate_dirs)
+            if path and self.glossary_manager.load_glossary(path, code):
+                loaded_any = True
+
+        self.statusBar().showMessage(
+            "準備完了" if loaded_any else "辞書が見つかりませんでした"
+        )
+
+    def change_language(self):
+        """Switch to the glossary for the language chosen in the dropdown."""
+        self.glossary_manager.set_current_language(self.language_combo.currentData())
+        glossary = self.glossary_manager.current
+        self.statusBar().showMessage(
+            f"{self.language_combo.currentText()}: "
+            f"v{glossary['version']}（{glossary['info']['total_terms']}語）"
+        )
+
+    def find_terms(self):
+        """Find glossary terms in the input text and list them."""
+        text = self.input_text.toPlainText()
+        if not text:
+            self.statusBar().showMessage("検索するテキストを貼り付けてください。")
+            return
+
+        matches = self.glossary_manager.find_terms_in_text(text)
+        self.show_results(matches)
+        self.statusBar().showMessage(f"{len(matches)} 個の単語が検出されました。")
+
+    def show_results(self, matches):
+        """Fill the table: one row per match, one column per CSV column."""
+        # No header means no glossary is loaded, so show the basic three.
+        columns = self.glossary_manager.current["header"] or list(COLUMN_LABELS)
+
+        table = self.results_table
+        table.setRowCount(len(matches))
+        table.setColumnCount(len(columns))
+        table.setHorizontalHeaderLabels(
+            [COLUMN_LABELS.get(name.lower(), name) for name in columns]
+        )
+        for row, match in enumerate(matches):
+            for col, name in enumerate(columns):
+                table.setItem(row, col, QTableWidgetItem(match[name]))
+
+        # Fit each column to its contents; the last one takes the leftover width.
+        header = table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(len(columns) - 1, QHeaderView.Stretch)
+
+    def copy_cell(self, item):
+        """Copy a double-clicked cell to the clipboard."""
+        QApplication.clipboard().setText(item.text())
+        self.statusBar().showMessage(f"クリップボードに保存しました： {item.text()}", 3000)
+
+    # ------------------------------------------------------------------
+    # Menu actions
+    # ------------------------------------------------------------------
+
     def open_text_file(self):
         """Open a text file and load its contents into the input text area."""
         file_path, _ = QFileDialog.getOpenFileName(
             self, "Open Text File", "", "Text Files (*.txt);;All Files (*)"
         )
-        
-        if file_path:
-            try:
-                with open(file_path, 'r', encoding='utf-8') as file:
-                    text = file.read()
-                    self.input_text.setText(text)
-                self.statusBar().showMessage(f"読み込んだファイル： {file_path}")
-            except Exception as e:
-                QMessageBox.critical(self, "エラー", f"ファイルが開けませんでした： {str(e)}")
-    
-    def find_terms(self):
-        """Find glossary terms in the input text."""
-        # Get the text from the input area
-        text = self.input_text.toPlainText()
-        
-        if not text:
-            self.statusBar().showMessage("検索するテキストを貼り付けてください。")
+        if not file_path:
+            return   # the user pressed Cancel
+
+        try:
+            text = Path(file_path).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as e:
+            QMessageBox.critical(self, "エラー", f"ファイルが開けませんでした： {e}")
             return
-        
-        # Use the glossary manager to find terms
-        self.matches = self.glossary_manager.find_terms_in_text(text)
-        
-        # Update the results table
-        self.update_results_table()
-        
-        # Update status bar
-        term_count = len(self.matches)
-        self.statusBar().showMessage(f"{term_count} 個の単語が検出されました。")
-    
-    def update_results_table(self):
-        """Update the results table with matched terms."""
-        # Get current language
-        language_code = self.language_combo.itemData(self.language_combo.currentIndex())
-        
-        # Get header information if available
-        header = self.glossary_manager.glossaries[language_code].get("header", [])
-        
-        # Set the number of rows based on matches
-        self.results_table.setRowCount(len(self.matches))
-        
-        # Adjust table based on language
-        if language_code == "en":
-            # Standard 3-column format for English
-            self.results_table.setColumnCount(3)
-            self.results_table.setHorizontalHeaderLabels(["用語", "翻訳", "注釈"])
-            
-            # Fill the table with data
-            for row, match in enumerate(self.matches):
-                # Term
-                term_item = QTableWidgetItem(match["term"])
-                term_item.setFlags(term_item.flags() & ~Qt.ItemIsEditable)  # Make read-only
-                self.results_table.setItem(row, 0, term_item)
-                
-                # Translation
-                translation_item = QTableWidgetItem(match["translation"])
-                translation_item.setFlags(translation_item.flags() & ~Qt.ItemIsEditable)
-                self.results_table.setItem(row, 1, translation_item)
-                
-                # Notes
-                notes_item = QTableWidgetItem(match["notes"])
-                notes_item.setFlags(notes_item.flags() & ~Qt.ItemIsEditable)
-                self.results_table.setItem(row, 2, notes_item)
-        
-        elif language_code in ["ko", "zh"]:
-            # Multi-column format for Korean/Chinese
-            if header:
-                # Set columns based on the header
-                self.results_table.setColumnCount(len(header))
-                self.results_table.setHorizontalHeaderLabels(header)
-                
-                # Fill the table with data
-                for row, match in enumerate(self.matches):
-                    for col, column_name in enumerate(header):
-                        if column_name in match:
-                            item = QTableWidgetItem(match[column_name])
-                            item.setFlags(item.flags() & ~Qt.ItemIsEditable)  # Make read-only
-                            self.results_table.setItem(row, col, item)
-            else:
-                # Fallback to simpler display if no header info
-                self.results_table.setColumnCount(3)
-                self.results_table.setHorizontalHeaderLabels(["用語", "翻訳", "注釈"])
-                
-                # Just display basic info
-                for row, match in enumerate(self.matches):
-                    # For Korean glossary
-                    if language_code == "ko":
-                        term = match.get("ハングル", "")
-                        translation = match.get("日本語", "")
-                        notes = match.get("メモ", "")
-                    # For Chinese glossary
-                    else:
-                        term = match.get("中文", "")
-                        translation = match.get("日本語", "")
-                        notes = match.get("メモ", "")
-                    
-                    # Set table items
-                    self.results_table.setItem(row, 0, QTableWidgetItem(term))
-                    self.results_table.setItem(row, 1, QTableWidgetItem(translation))
-                    self.results_table.setItem(row, 2, QTableWidgetItem(notes))
-        
-        # Resize columns to fit content
-        for i in range(self.results_table.columnCount() - 1):
-            self.results_table.horizontalHeader().setSectionResizeMode(i, QHeaderView.ResizeToContents)
-        # Make the last column stretch
-        self.results_table.horizontalHeader().setSectionResizeMode(
-            self.results_table.columnCount() - 1, QHeaderView.Stretch)
-    def copy_translation(self, index):
-        """Copy the translation to clipboard when a row is double-clicked."""
-        row = index.row()
-        column = index.column()
-        
-        # Get current language
-        language_code = self.language_combo.itemData(self.language_combo.currentIndex())
-        
-        # Get the text from the cell
-        item = self.results_table.item(row, column)
-        if item:
-            text = item.text()
-            # Copy to clipboard
-            clipboard = QApplication.clipboard()
-            clipboard.setText(text)
-            
-            # Show brief status message
-            self.statusBar().showMessage(f"クリップボードに保存しました： {text}", 3000)        
-    
+
+        self.input_text.setPlainText(text)
+        self.statusBar().showMessage(f"読み込んだファイル： {file_path}")
+
     def show_about_dialog(self):
         """Show the about dialog."""
         QMessageBox.about(
             self,
             "SearchGlossaryについて",
-            f"<h2>SearchGlossary</h2>"
+            "<h2>SearchGlossary</h2>"
             f"<p>Version {APP_VERSION}</p>"
             "<p>特定の和訳が登録された業界用語をテキストから検索するツールです。</p>"
             "<p>© 2025 Kohei Takara</p>"
         )
-    def check_for_updates_on_startup(self):
-        """Check for updates when app starts."""
-        print("DEBUG: Starting update check...")
-        try:
-            print("DEBUG: About to check app updates...")
-            app_update_available, app_info = self.update_manager.check_for_app_update()
-            print(f"DEBUG: App update result: {app_update_available}")
-            
-            print("DEBUG: About to check CSV updates...")
-            csv_updates = self.update_manager.check_for_csv_updates()
-            print(f"DEBUG: CSV updates: {csv_updates}")
-            
-            # Handle app updates first (includes CSV updates)
-            if app_update_available:
-                self.prompt_app_update(app_info)
-            elif csv_updates:
-                self.prompt_csv_update(csv_updates)
-            else:
-                print("DEBUG: No updates available")
-                
-        except Exception as e:
-            print(f"DEBUG: Exception occurred: {type(e).__name__}: {str(e)}")
-            import traceback
-            traceback.print_exc()
-            
-            # Show connection error message
-            QMessageBox.information(
-                self,
-                "接続エラー",
-                "GitHubに接続できませんでした。次回起動時に再度確認します。"
-            )
-    def prompt_csv_update(self, csv_updates):
-        """Prompt user for CSV updates."""
-        reply = QMessageBox.question(
-            self,
-            "辞書のアップデート", 
-            "辞書のアップデートがあります。今すぐ辞書をアップデートしますか？",
-            QMessageBox.Yes | QMessageBox.No,
-            QMessageBox.Yes
+
+    # ------------------------------------------------------------------
+    # Updates
+    #
+    # Each step starts the next one:
+    #   check_for_updates -> (background) -> on_updates_checked
+    #   -> the user says yes -> (background) -> on_csvs_downloaded
+    # ------------------------------------------------------------------
+
+    def run_in_background(self, work, on_done):
+        """Run work() on a second thread, then call on_done(result) here."""
+        task = BackgroundTask(work, parent=self)
+        task.done.connect(on_done)
+        task.start()
+
+    def closeEvent(self, event):
+        """Let any background task finish before the app exits."""
+        # Qt crashes if a thread is destroyed while still running. Hiding the
+        # window first means the user doesn't see the wait.
+        self.hide()
+        for task in self.findChildren(BackgroundTask):
+            task.wait()
+        super().closeEvent(event)
+
+    def check_for_updates(self):
+        """Ask GitHub about updates. Runs once, shortly after startup."""
+        versions_in_use = {
+            filename: self.glossary_manager.glossaries[code]["version"]
+            for _, code, filename in LANGUAGES
+        }
+        self.run_in_background(
+            lambda: self.update_manager.check_for_updates(versions_in_use),
+            self.on_updates_checked,
         )
-        
-        if reply == QMessageBox.Yes:
-            self.perform_csv_update(csv_updates)
 
-    def perform_csv_update(self, csv_updates):
-        """Download and apply CSV updates."""
-        # Disable UI during update
-        self.setEnabled(False)
-        self.statusBar().showMessage("辞書をアップデート中...")
-        
-        try:
-            # Download updates
-            updated_files = self.update_manager.download_csv_updates(csv_updates)
-            
-            if updated_files:
-                # Reload glossaries with new files
-                self.load_all_glossaries()
-                
-                # Show current language's updated filename
-                current_lang = self.glossary_manager.current_language
-                file_path = self.glossary_manager.glossaries[current_lang]["path"]
-                filename = os.path.basename(file_path) if file_path else "不明"
-                language_name = self.language_combo.currentText()
-                self.statusBar().showMessage(f"{language_name}: {filename}")
-                
-                QMessageBox.information(
-                    self, 
-                    "アップデート完了", 
-                    f"辞書のアップデートが完了しました。\n更新されたファイル: {', '.join(updated_files)}"
-                )
-            else:
-                QMessageBox.warning(self, "エラー", "辞書のアップデートに失敗しました。")
-                
-        finally:
-            # Re-enable UI
-            self.setEnabled(True)
-            self.statusBar().showMessage("準備完了")
+    def on_updates_checked(self, result):
+        """
+        Offer whatever updates were found, the app first.
 
-    def prompt_app_update(self, update_info):
-        """Prompt user for app update."""
+        Someone who turns down the app update is still offered glossaries.
+        Someone who accepts it isn't: they're off to download the new app,
+        which does its own glossary check when it starts.
+        """
+        if result is None or not self.isVisible():
+            return   # the check failed, or the window was closed meanwhile
+        app_update, csv_updates = result
+        if app_update and self.prompt_app_update(app_update):
+            return
+        if csv_updates:
+            self.prompt_csv_update(csv_updates)
+
+    def prompt_app_update(self, app_update):
+        """
+        Offer to open the download page for a new version of the app.
+
+        Returns True if the user said yes.
+        """
         reply = QMessageBox.question(
             self,
             "アプリのアップデート",
-            f"新しいバージョン（v{update_info['version']}）があります。\n"
+            f"新しいバージョン（v{app_update['version']}）があります。\n"
             f"現在のバージョン: v{APP_VERSION}\n\n"
             "ダウンロードページを開きますか？",
             QMessageBox.Yes | QMessageBox.No,
             QMessageBox.Yes
         )
-
         if reply == QMessageBox.Yes:
             # Automatic install isn't built yet (goal #4), so send the
             # tester to the GitHub release page in their web browser,
             # where the zip for their OS is waiting.
-            QDesktopServices.openUrl(QUrl(update_info["url"]))
+            QDesktopServices.openUrl(QUrl(app_update["url"]))
+            return True
+        return False
+
+    def prompt_csv_update(self, csv_updates):
+        """Offer to download newer glossaries."""
+        reply = QMessageBox.question(
+            self,
+            "辞書のアップデート",
+            "辞書のアップデートがあります。今すぐ辞書をアップデートしますか？",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.Yes
+        )
+        if reply == QMessageBox.Yes:
+            self.statusBar().showMessage("辞書をアップデート中...")
+            self.run_in_background(
+                lambda: self.update_manager.download_csv_updates(csv_updates),
+                self.on_csvs_downloaded,
+            )
+
+    def on_csvs_downloaded(self, updated_files):
+        """Switch to the newly downloaded glossaries."""
+        if not self.isVisible():
+            return   # the window was closed meanwhile
+        self.load_all_glossaries()
+        if updated_files:
+            QMessageBox.information(
+                self,
+                "アップデート完了",
+                "辞書のアップデートが完了しました。\n"
+                f"更新されたファイル: {', '.join(updated_files)}"
+            )
+        else:
+            QMessageBox.warning(self, "エラー", "辞書のアップデートに失敗しました。")
+
 
 def main():
     """Application entry point."""
-    # Create the application
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
+
     app = QApplication(sys.argv)
-    
-    # Set application-wide font (optional)
     app.setFont(QFont("Segoe UI", 10))
-    
-    # Create and show the main window
+
     window = MainWindow()
     window.show()
-    
-    # Start the event loop
-    sys.exit(app.exec())
 
+    sys.exit(app.exec())
 
 
 if __name__ == "__main__":

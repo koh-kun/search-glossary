@@ -17,4 +17,4 @@ Format: three whole numbers separated by dots, nothing else.
 The release workflow refuses to run on anything like "1.0.2-beta".
 """
 
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.1.1"

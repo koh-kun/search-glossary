@@ -25,7 +25,7 @@ APP_VERSION = _version_vars["APP_VERSION"]
 # Files that must ship alongside the app. Each entry is
 # (path on the build machine, folder name inside the bundle).
 # At runtime these land in sys._MEIPASS, which main.py already knows
-# to look in via _get_bundled_glossaries_dir().
+# to look in via bundled_glossaries_dir().
 datas = [
     (str(REPO_ROOT / "glossaries" / "*.csv"), "glossaries"),
     (str(REPO_ROOT / "glossaries" / "glossary-versions.json"), "glossaries"),

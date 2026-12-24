@@ -6,14 +6,14 @@ Matching is deterministic — no AI, no fuzzy matching.
 """
 
 import csv
-import os
-import re
-import sys
+import itertools
 import json
 import logging
+import os
 import platform
+import re
+import sys
 from pathlib import Path
-from datetime import datetime
 
 logger = logging.getLogger(__name__)
 
@@ -78,6 +78,43 @@ TERM_COLUMNS = {
 HEADER_SEARCH_ROWS = 10
 
 
+# ----------------------------------------------------------------------
+# Helpers shared with main.py and updater.py
+# ----------------------------------------------------------------------
+
+def user_data_dir():
+    """The per-user folder where downloaded glossaries are kept."""
+    if platform.system() == "Windows":
+        app_data = os.environ.get("LOCALAPPDATA", os.path.expanduser("~"))
+        return Path(app_data) / "SearchGlossary"
+    return Path.home() / ".local" / "share" / "SearchGlossary"
+
+
+def read_json(path):
+    """Read a JSON file, returning {} if it's missing or malformed."""
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return {}
+    except (ValueError, OSError) as e:
+        logger.warning("Could not read %s: %s", path, e)
+        return {}
+
+
+def version_tuple(version):
+    """
+    Turn '1.0.2' into (1, 0, 2) so versions can be compared as numbers.
+
+    Compared as text, "1.0.10" would count as older than "1.0.9". A leading
+    'v' and anything after the numbers are ignored: 'v1.0.1-test' -> (1, 0, 1).
+    """
+    match = re.match(r"v?(\d+(?:\.\d+)*)", str(version))
+    if not match:
+        return (0, 0, 0)  # unreadable — treat as older than anything
+    return tuple(int(part) for part in match.group(1).split("."))
+
+
 class GlossaryManager:
     """Manages multiple glossary files and term lookups."""
 
@@ -95,11 +132,16 @@ class GlossaryManager:
             "path": None,
             "header": [],
             "term_column": None,   # name of the column holding the source term
-            "version": "1.0.0",
-            "info": {"total_terms": 0, "unique_terms": 0, "last_updated": None},
+            "version": UNKNOWN_VERSION,
+            "info": {"total_terms": 0},
             "pattern_ci": None,    # compiled regex, case-insensitive terms
             "pattern_cs": None,    # compiled regex, ALL-CAPS terms (exact case)
         }
+
+    @property
+    def current(self):
+        """The glossary entry for the currently selected language."""
+        return self.glossaries[self.current_language]
 
     # ------------------------------------------------------------------
     # Loading
@@ -122,23 +164,7 @@ class GlossaryManager:
             with open(file_path, "r", encoding="utf-8-sig", newline="") as csv_file:
                 reader = csv.reader(csv_file)
 
-                # The header isn't always on the first row. The shared
-                # spreadsheets put a title or a note above it, and Excel /
-                # Google Sheets export that row into the CSV too. So look
-                # through the first few rows for the one that contains the
-                # column names we need, and treat everything above it as
-                # decoration to skip.
-                header = None
-                indices = None
-                for row_number, row in enumerate(reader, start=1):
-                    candidate = [h.strip() for h in row]
-                    indices = self._find_term_columns(language_code, candidate)
-                    if indices is not None:
-                        header = candidate
-                        break
-                    if row_number >= HEADER_SEARCH_ROWS:
-                        break
-
+                header, indices = self._find_header(reader, language_code)
                 if header is None:
                     logger.error(
                         "No glossary header (needs columns %s) in the first "
@@ -147,11 +173,6 @@ class GlossaryManager:
                         file_path,
                     )
                     return False
-                if row_number > 1:
-                    logger.info(
-                        "%s: header is on row %d; skipped the rows above it",
-                        os.path.basename(file_path), row_number,
-                    )
                 term_idx, translation_idx = indices
 
                 ambiguous = set()
@@ -185,7 +206,9 @@ class GlossaryManager:
                         ", ".join(sorted(ambiguous)),
                     )
 
-        except OSError as e:
+        except (OSError, UnicodeDecodeError, csv.Error) as e:
+            # UnicodeDecodeError means the CSV isn't UTF-8 — usually Excel's
+            # plain "CSV" option, which saves as Shift-JIS on Japanese Windows.
             logger.error("Error reading glossary file %s: %s", file_path, e)
             return False
 
@@ -195,8 +218,6 @@ class GlossaryManager:
         glossary["info"]["total_terms"] = sum(
             len(rows) for rows in glossary["data"].values()
         )
-        glossary["info"]["unique_terms"] = len(glossary["data"])
-        glossary["info"]["last_updated"] = datetime.now().isoformat()
         glossary["version"] = self.file_version(file_path)
 
         self.glossaries[language_code] = glossary
@@ -209,25 +230,29 @@ class GlossaryManager:
         return True
 
     @staticmethod
-    def _find_term_columns(language_code, header):
+    def _find_header(reader, language_code):
         """
-        Locate the source-term and translation columns in the header.
+        Read rows until the one holding the column names we need.
 
-        Returns (term_idx, translation_idx), or None if the header
-        doesn't look like a glossary for this language.
+        The header isn't always on the first row. The shared spreadsheets put
+        a title or a note above it, and Excel / Google Sheets export that row
+        into the CSV too. Everything above the header is skipped.
+
+        Returns (header, (term_idx, translation_idx)), or (None, None) if
+        there's no header in the first HEADER_SEARCH_ROWS rows. The reader is
+        left on the first row of actual terms.
         """
         term_name, translation_name = TERM_COLUMNS[language_code]
-
-        if language_code == "en":
-            # English headers are ASCII, so compare case-insensitively.
-            lowered = [h.lower() for h in header]
+        # islice stops after HEADER_SEARCH_ROWS rows without reading the rest.
+        for row in itertools.islice(reader, HEADER_SEARCH_ROWS):
+            header = [name.strip() for name in row]
+            # Ignore case, so "Term" works as well as "term".
+            lowered = [name.lower() for name in header]
             if term_name in lowered and translation_name in lowered:
-                return lowered.index(term_name), lowered.index(translation_name)
-            return None
-
-        if term_name in header and translation_name in header:
-            return header.index(term_name), header.index(translation_name)
-        return None
+                return header, (
+                    lowered.index(term_name), lowered.index(translation_name)
+                )
+        return None, None
 
     # ------------------------------------------------------------------
     # Pattern building
@@ -260,9 +285,11 @@ class GlossaryManager:
         case_insensitive = []
         case_sensitive = []
         for key, rows in glossary["data"].items():
-            raw_term = rows[0].get(term_column, key)
-            if self._needs_exact_case(raw_term):
-                case_sensitive.append(self.normalise(raw_term))
+            raw_terms = [row[term_column] for row in rows]
+            # If the glossary lists both DEFRA and Defra, someone wants the
+            # mixed-case spelling found too, so match any capitalisation.
+            if all(self._needs_exact_case(term) for term in raw_terms):
+                case_sensitive.append(self.normalise(raw_terms[0]))
             else:
                 case_insensitive.append(key)
 
@@ -325,7 +352,7 @@ class GlossaryManager:
         glossary — an ambiguous term like CEH, which has two entries,
         contributes two consecutive rows.
         """
-        glossary = self.glossaries[self.current_language]
+        glossary = self.current
         data = glossary["data"]
         if not text or not data:
             return []
@@ -362,45 +389,13 @@ class GlossaryManager:
             return True
         return False
 
-    def get_term(self, term):
-        """
-        Look up a single term. Returns a list of matching rows, or None.
-        """
-        return self.glossaries[self.current_language]["data"].get(
-            self.normalise(term.strip()).lower()
-        )
-
-    def get_all_terms(self):
-        """Get all terms in the current language glossary."""
-        return self.glossaries[self.current_language]["data"]
-
     def get_glossary_info(self):
         """Get information about the loaded glossary."""
-        return self.glossaries[self.current_language]["info"]
+        return self.current["info"]
 
     # ------------------------------------------------------------------
     # Paths and versions
     # ------------------------------------------------------------------
-
-    @staticmethod
-    def _read_json(path):
-        """Read a JSON file, returning {} if it's missing or malformed."""
-        try:
-            with open(path, "r", encoding="utf-8") as f:
-                return json.load(f)
-        except FileNotFoundError:
-            return {}
-        except (json.JSONDecodeError, OSError) as e:
-            logger.warning("Could not read %s: %s", path, e)
-            return {}
-
-    @staticmethod
-    def version_tuple(version):
-        """Turn '1.0.2' into (1, 0, 2) so versions can be compared."""
-        try:
-            return tuple(int(part) for part in str(version).split("."))
-        except (ValueError, AttributeError):
-            return (0, 0, 0)
 
     def file_version(self, file_path):
         """
@@ -414,16 +409,13 @@ class GlossaryManager:
         """
         path = Path(file_path)
         filename = path.name
-        user_glossaries_dir = self._get_user_data_dir() / "glossaries"
 
-        if path.parent == user_glossaries_dir:
-            manifest = self._read_json(
-                self._get_user_data_dir() / INSTALLED_MANIFEST
-            )
+        if path.parent == user_data_dir() / "glossaries":
+            manifest = read_json(user_data_dir() / INSTALLED_MANIFEST)
             # installed-versions.json maps filename -> version string.
             version = manifest.get(filename, UNKNOWN_VERSION)
         else:
-            manifest = self._read_json(path.parent / BUNDLED_MANIFEST)
+            manifest = read_json(path.parent / BUNDLED_MANIFEST)
             # glossary-versions.json maps filename -> {"version": ..., ...}
             entry = manifest.get(filename) or {}
             version = entry.get("version", UNKNOWN_VERSION)
@@ -451,9 +443,7 @@ class GlossaryManager:
                 continue
 
             version = self.file_version(candidate)
-            if best_path is None or (
-                self.version_tuple(version) > self.version_tuple(best_version)
-            ):
+            if best_path is None or version_tuple(version) > version_tuple(best_version):
                 best_path, best_version = candidate, version
 
         if best_path is None:
@@ -462,14 +452,6 @@ class GlossaryManager:
 
         logger.info("Selected %s (v%s)", best_path, best_version)
         return str(best_path), best_version
-
-    @staticmethod
-    def _get_user_data_dir():
-        """Get platform-specific user data directory."""
-        if platform.system() == "Windows":
-            app_data = os.environ.get("LOCALAPPDATA", os.path.expanduser("~"))
-            return Path(app_data) / "SearchGlossary"
-        return Path.home() / ".local" / "share" / "SearchGlossary"
 
 
 if __name__ == "__main__":
